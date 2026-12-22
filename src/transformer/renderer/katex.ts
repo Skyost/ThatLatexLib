@@ -1,13 +1,17 @@
 import type { HTMLElement } from 'node-html-parser'
-import katex from 'katex'
+import katex, { type KatexOptions } from 'katex'
 import { readFileSync } from 'fs'
 import { createRequire } from 'module'
 import { MathRenderer, type RenderObject } from './renderer.js'
+
+export type { RenderObject } from './renderer.js'
 
 /**
  * The KaTeX math renderer.
  */
 export class KatexRenderer extends MathRenderer {
+  private static css: string
+
   /**
    * The KaTeX CSS.
    */
@@ -16,8 +20,7 @@ export class KatexRenderer extends MathRenderer {
   /**
    * The macros to use in the Katex parser.
    */
-  // eslint-disable-next-line
-  macros: any
+  macros: KatexOptions['macros']
 
   /**
    * Creates a new KaTeX math renderer instance.
@@ -28,15 +31,13 @@ export class KatexRenderer extends MathRenderer {
     {
       macros
     }: {
-      // eslint-disable-next-line
-      macros?: any
+      macros?: KatexOptions['macros']
     } = {}
   ) {
     super()
 
-    const require = createRequire(import.meta.url)
-    const cssPath = require.resolve('katex/dist/katex.min.css')
-    this.katexCss = readFileSync(cssPath, { encoding: 'utf8' })
+    KatexRenderer.css ??= readFileSync(createRequire(import.meta.url).resolve('katex/dist/katex.min.css'), 'utf8')
+    this.katexCss = KatexRenderer.css
     this.macros = macros
   }
 
@@ -55,8 +56,7 @@ export class KatexRenderer extends MathRenderer {
           displayMode: element.getAttribute('env') === 'displaymath', // Determine if it's a display math environment.
           output: 'html',
           trust: true,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          strict: (errorCode: any) => errorCode === 'htmlExtension' ? 'ignore' : 'warn',
+          strict: errorCode => errorCode === 'htmlExtension' ? 'ignore' : 'warn',
           macros: this.macros
         }
       ),

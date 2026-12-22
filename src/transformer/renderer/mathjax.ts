@@ -1,9 +1,11 @@
 import type { HTMLElement } from 'node-html-parser'
-import { mathjax } from '@mathjax/src/mjs/mathjax.js'
+import '@mathjax/src/mjs/input/tex/ams/AmsConfiguration.js'
+import '@mathjax/src/mjs/input/tex/color/ColorConfiguration.js'
+import '@mathjax/src/mjs/input/tex/newcommand/NewcommandConfiguration.js'
 import { CHTML } from '@mathjax/src/mjs/output/chtml.js'
 import { TeX } from '@mathjax/src/mjs/input/tex.js'
 import { liteAdaptor } from '@mathjax/src/mjs/adaptors/liteAdaptor.js'
-import { RegisterHTMLHandler } from '@mathjax/src/mjs/handlers/html.js'
+import { HTMLHandler } from '@mathjax/src/mjs/handlers/html/HTMLHandler.js'
 import { MathDocument } from '@mathjax/src/mjs/core/MathDocument.js'
 import { LiteElement } from '@mathjax/src/mjs/adaptors/lite/Element.js'
 import { LiteText } from '@mathjax/src/mjs/adaptors/lite/Text.js'
@@ -11,7 +13,6 @@ import { LiteDocument } from '@mathjax/src/mjs/adaptors/lite/Document.js'
 import { DOMAdaptor } from '@mathjax/src/mjs/core/DOMAdaptor.js'
 import { InputJax } from '@mathjax/src/mjs/core/InputJax.js'
 import { OutputJax } from '@mathjax/src/mjs/core/OutputJax.js'
-import type TexError from '@mathjax/src/mjs/input/tex/TexError.js'
 import { MathRenderer, RenderObject } from './renderer.js'
 
 /**
@@ -72,20 +73,15 @@ export class MathJaxRenderer extends MathRenderer {
     super()
 
     this.adaptor = liteAdaptor({ fontSize: em }) as DOMAdaptor<LiteElement, LiteText, LiteDocument>
-    RegisterHTMLHandler(this.adaptor)
 
     this.inputJax = inputJax ?? new TeX<LiteElement, LiteText, LiteDocument>({
-      packages: ['base', 'ams', 'color', 'newcommand'],
-      formatError: (jax: TeX<LiteElement, LiteText, LiteDocument>, error: TexError) => {
-        console.error(error.message)
-        jax.formatError(error)
-      }
+      packages: ['base', 'ams', 'color', 'newcommand']
     })
     this.outputJax = outputJax ?? new CHTML<LiteElement, LiteText, LiteDocument>({
       fontURL: 'https://cdn.jsdelivr.net/npm/@mathjax/mathjax-newcm-font/chtml/woff2'
     })
 
-    this.doc = mathjax.document('', {
+    this.doc = new HTMLHandler(this.adaptor).create('', {
       InputJax: this.inputJax,
       OutputJax: this.outputJax
     })
@@ -94,7 +90,7 @@ export class MathJaxRenderer extends MathRenderer {
     this.ex = ex
   }
 
-  override async renderMathElement(element: HTMLElement): Promise<RenderObject> {
+  override async renderMathElement(element: HTMLElement, isLast = true): Promise<RenderObject> {
     const math = this.filterUnknownSymbols(element.text.trim())
     const node = await this.doc.convertPromise(math, {
       display: element.getAttribute('env') === 'displaymath',
@@ -102,10 +98,15 @@ export class MathJaxRenderer extends MathRenderer {
       ex: this.ex
     }) as LiteElement
 
-    return {
-      html: this.adaptor.outerHTML(node),
-      css: this.adaptor.cssText(this.outputJax.styleSheet(this.doc))
+    const html = this.adaptor.outerHTML(node)
+    if (!isLast) {
+      return { html, css: '' }
     }
+    const css = this.adaptor.cssText(this.outputJax.styleSheet(this.doc))
+    if (this.outputJax instanceof CHTML) {
+      this.outputJax.reset()
+    }
+    return { html, css }
   }
 
   /**

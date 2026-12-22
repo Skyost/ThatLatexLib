@@ -1,84 +1,68 @@
-import { GenerateCommand } from './command.js'
-import { spawnSync } from 'child_process'
+import { spawn } from 'child_process'
+import { once } from 'events'
+import type { Writable } from 'stream'
+import { pipeline } from 'stream/promises'
+import { GenerateCommand, type CommandOptions } from './command.js'
 
-/**
- * `pandoc` command.
- */
 export class PandocCommand extends GenerateCommand {
-  /**
-   * Can contain an additional Pandoc header.
-   */
   header: string
-
-  /**
-   * Additional arguments to pass to Pandoc.
-   */
   additionalArguments: string[]
 
-  /**
-   * Creates a new `Pandoc` instance.
-   *
-   * @param {string} header Can contain an additional Pandoc header.
-   * @param additionalArguments Additional arguments to pass to Pandoc.
-   * @param printLogs Whether to print logs (eg. on error).
-   */
-  constructor(
-    {
-      header = '',
-      additionalArguments = [],
-      printLogs = true
-    }: {
-      header?: string
-      additionalArguments?: string[]
-      printLogs?: boolean
-    } = {}
-  ) {
-    super('pandoc', { printLogs: printLogs })
-    this.header = header
-    if (this.header.length > 0) {
-      this.header += '\n'
-    }
+  constructor({
+    header = '',
+    additionalArguments = [],
+    ...options
+  }: CommandOptions & {
+    header?: string
+    additionalArguments?: string[]
+  } = {}) {
+    super('pandoc', options)
+    this.header = header ? header + '\n' : ''
     this.additionalArguments = additionalArguments
   }
 
-  /**
-   * Calls `pandoc` to transforms some Latex content into HTML.
-   *
-   * @param {string} directory Working directory.
-   * @param {string} content The content.
-   * @returns {string | null} Transformed content or `null` on failure.
-   */
+  private get args(): string[] {
+    return [
+      '-f', 'latex-auto_identifiers',
+      '-t', 'html',
+      '--gladtex',
+      '--html-q-tags',
+      ...this.additionalArguments
+    ]
+  }
+
+  /** Convert LaTeX content into HTML. */
   override run(directory: string, content: string): string | null {
     try {
-      const pandocResult = spawnSync(
-        'pandoc',
-        [
-          '-f',
-          'latex-auto_identifiers',
-          '-t',
-          'html',
-          '--gladtex',
-          '--html-q-tags',
-          ...this.additionalArguments
-        ],
-        {
-          env: process.env,
-          cwd: directory,
-          encoding: 'utf8',
-          input: this.header + content
-        }
-      )
+      return this.execute(directory, this.args, this.header + content)
+    }
+    catch (error) {
+      this.logger?.fatal(error)
+      return null
+    }
+  }
 
-      // Throw an error if the Pandoc transformation fails.
-      if (pandocResult.status !== 0) {
-        throw pandocResult.stderr
+  /** Stream raw Pandoc HTML to a writable destination. Rejects on conversion or I/O errors. */
+  async runToStream(directory: string, content: string, output: Writable): Promise<void> {
+    const child = spawn(this.commandName, this.args, { cwd: directory })
+    let diagnostics = ''
+    child.stderr.setEncoding('utf8').on('data', (chunk) => {
+      diagnostics = (diagnostics + chunk).slice(-8192)
+    })
+    try {
+      const [[status, signal]] = await Promise.all([
+        once(child, 'close'),
+        pipeline([this.header, content], child.stdin),
+        pipeline(child.stdout, output)
+      ])
+      if (status !== 0) {
+        throw new Error(diagnostics.trim() || `${this.commandName}: ${signal ?? status}`)
       }
-      return pandocResult.stdout
     }
-    catch (ex) {
-      // Handle errors during compilation.
-      this.logger?.fatal(ex)
+    finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill()
+      }
     }
-    return null
   }
 }

@@ -32,7 +32,88 @@ Feel free to use it in your projects as well :wink:
 
 ## Usage
 
-Check the [tests directory](https://github.com/Skyost/ThatLatexLib/blob/main/tests/) to see how to use this library.
+Install `that-latex-lib` and make sure the commands you use are on your `PATH`.
+PDF generation needs `latexmk` and LuaLaTeX, SVG conversion needs `pdftocairo`,
+and HTML conversion needs Pandoc. Use trusted LaTeX sources.
+
+```js
+import { PdfGenerator } from 'that-latex-lib/pdf'
+import { PandocTransformer } from 'that-latex-lib/pandoc'
+
+const pdf = new PdfGenerator().generate('lessons/algebra.tex', 'previous-build')
+const page = await new PandocTransformer().transform('lessons/algebra.tex')
+```
+
+The root import still exports the whole library. Import `/checksums`, `/commands`,
+`/generators`, `/pdf`, `/svg`, `/images`, `/pandoc` or `/katex` directly to avoid loading
+MathJax and its type declarations. Use `/mathjax` for the MathJax renderer.
+With TypeScript 6 and strict declaration checking, MathJax 4.1.3 reports type
+errors through the root and MathJax imports. The specialized imports above
+work with `skipLibCheck: false`.
+The [tests](https://github.com/Skyost/ThatLatexLib/blob/main/tests/) include complete examples.
+
+### Reusing a previous build
+
+The PDF generator writes `name.pdf` and `name.checksums` alongside the source.
+Keep both files in the previous build directory to reuse a matching PDF. The
+optional third argument to `generate` selects a different cache basename.
+With `generateIfExists: false` an existing local PDF is kept even if it is out
+of date. In that case unverified checksums are not returned, and `wasCached` is
+only true for a verified match.
+
+The default calculator follows literal `\input`, `\include` and `\includegraphics`
+references. It checks paths relative to the compilation directory and recognizes
+literal `\graphicspath{{images/}{plots/}}` directories. The scanner does not
+expand TeX macros. Supplying `latexIncludeCommands` replaces the default list.
+
+```js
+import { LatexChecksumsCalculator, LatexIncludeCommand } from 'that-latex-lib/checksums'
+import { PdfGenerator } from 'that-latex-lib/pdf'
+
+const checksumsCalculator = new LatexChecksumsCalculator({
+  latexIncludeCommands: [
+    ...LatexIncludeCommand.defaultLatexIncludeCommands,
+    LatexIncludeCommand.includeGraphics(['images', '../shared/plots']),
+    new LatexIncludeCommand('usepackage', { extensions: ['.sty'] })
+  ]
+})
+const generator = new PdfGenerator({ checksumsCalculator })
+```
+
+An SVG has its own `name.svg.checksums` file. Keep it with the SVG so that
+extensionless image references can distinguish generated images from authored
+ones. A changed PDF, edited SVG or changed optimization settings invalidate the
+conversion. Custom SVGO plugin objects trigger a fresh conversion.
+
+### Extracted illustrations
+
+Each source document gets a stable `latex-<id>` subdirectory under the configured
+output directory. Copy this directory with its metadata when caching a build.
+Regenerate the HTML once when migrating from the old flat image paths.
+Compilation uses a temporary directory, while relative paths in the template
+still resolve from the configured output directory. Reserve the generated
+subdirectory for the library.
+
+### Large documents
+
+Commands capture up to 16 MiB per output stream by default. Set `maxBuffer` in
+bytes on the command to change this limit. To write raw Pandoc HTML directly
+to a stream without buffering the output or applying DOM transformations,
+use `runToStream`. It closes the destination and rejects on errors.
+
+```js
+import { createWriteStream, readFileSync } from 'node:fs'
+import { PandocCommand } from 'that-latex-lib/commands'
+
+const latexContent = readFileSync('lessons/algebra.tex', 'utf8')
+await new PandocCommand().runToStream('lessons', latexContent, createWriteStream('lesson.html'))
+```
+
+### Development
+
+Run `npm ci`, `npm test`, `npm run lint` and `npm run test:package`. The last
+command builds the package through `prepack`, imports the archived entry points
+and checks a TypeScript consumer. It requires `tar`.
 
 ## License
 

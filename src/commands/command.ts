@@ -1,45 +1,40 @@
+import { spawnSync } from 'child_process'
 import { consola, type ConsolaInstance } from 'consola'
 
-/**
- * A command for generating a file from another.
- */
+export interface CommandOptions {
+  printLogs?: boolean
+  /** Maximum captured bytes per output stream. Defaults to 16 MiB. */
+  maxBuffer?: number
+}
+
 export abstract class GenerateCommand {
-  /**
-   * The command name.
-   */
   commandName: string
+  logger: ConsolaInstance | null
+  maxBuffer: number
 
-  /**
-   * The logger.
-   */
-  logger: ConsolaInstance | null = null
-
-  /**
-   * Creates a new `Command` instance.
-   *
-   * @param {string} commandName The command name.
-   * @param {boolean} printLogs Whether to print logs (eg. on error).
-   */
-  protected constructor(
-    commandName: string,
-    {
-      printLogs = true
-    }: {
-      printLogs?: boolean
-    } = {}
-  ) {
+  protected constructor(commandName: string, { printLogs = true, maxBuffer = 16 * 1024 * 1024 }: CommandOptions = {}) {
     this.commandName = commandName
-    if (printLogs) {
-      this.logger = consola.withTag(commandName)
-    }
+    this.logger = printLogs ? consola.withTag(commandName) : null
+    this.maxBuffer = maxBuffer
   }
 
-  /**
-   * Calls the command on a file and returns the generated file.
-   *
-   * @param {string} directory Working directory.
-   * @param {string} argument String argument to use for the command.
-   * @returns {string | null} Path to the generated file or null on failure.
-   */
+  protected execute(directory: string, args: string[], input?: string): string {
+    const result = spawnSync(this.commandName, args, {
+      cwd: directory,
+      encoding: 'utf8',
+      maxBuffer: this.maxBuffer,
+      input
+    })
+    if (result.error) {
+      throw result.error
+    }
+    if (result.status !== 0) {
+      const reason = result.stderr?.trim() || result.stdout?.trim() || result.signal || `status ${result.status}`
+      throw new Error(`${this.commandName}: ${reason}`)
+    }
+    return result.stdout
+  }
+
+  /** Returns the conversion result, or null on failure. */
   abstract run(directory: string, argument: string): string | null
 }

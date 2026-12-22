@@ -7,7 +7,7 @@ const spawnSync = vi.hoisted(() => vi.fn())
 
 vi.mock('child_process', () => ({ spawnSync }))
 
-import { LatexMkCommand, PdfToCairoCommand } from '../src/commands'
+import { LatexMkCommand, PdfToCairoCommand, PandocCommand } from '../src/commands'
 
 afterEach(() => {
   spawnSync.mockReset()
@@ -48,5 +48,16 @@ describe('Commands', () => {
     finally {
       fs.rmSync(directory, { recursive: true })
     }
+  })
+
+  test('reports capture failures even with an empty stderr', () => {
+    const pandoc = new PandocCommand({ maxBuffer: 128 })
+    const fatal = vi.spyOn(pandoc.logger!, 'fatal').mockImplementation(() => {})
+    const error = new Error('ENOBUFS')
+    spawnSync.mockReturnValue({ error, status: null, stderr: '' })
+    expect(pandoc.run('.', 'document')).toBeNull()
+    expect(fatal).toHaveBeenCalledWith(error)
+    expect(spawnSync).toHaveBeenCalledWith('pandoc', expect.any(Array), expect.objectContaining({ maxBuffer: 128 }))
+    fatal.mockRestore()
   })
 })

@@ -21,8 +21,9 @@ export abstract class MathRenderer {
   /**
    * The function that allows to render math elements.
    *
-   * @param {string} element The math element.
-   * @returns {string} The rendered math content.
+   * @param element The math element.
+   * @param isLast True on the final equation, for renderers with cumulative CSS.
+   * @returns The rendered math content.
    */
-  abstract renderMathElement(element: HTMLElement): Promise<RenderObject> | RenderObject
+  abstract renderMathElement(element: HTMLElement, isLast?: boolean): Promise<RenderObject> | RenderObject
 }

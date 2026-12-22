@@ -1,4 +1,4 @@
-import { getFileName } from '../utils/utils.js'
+import { getFileName, isFile } from '../utils/utils.js'
 import * as path from 'path'
 import * as fs from 'fs'
 import { LatexMkCommand } from '../commands/index.js'
@@ -15,7 +15,7 @@ const checksumsExtension = '.checksums'
  */
 export class PdfGenerateResult extends GenerateResult {
   /**
-   * Path to the checksums file or `null` if generation fails.
+   * Path to verified checksums, or `null` when unavailable.
    */
   checksumsFilePath: string | null
 
@@ -24,7 +24,7 @@ export class PdfGenerateResult extends GenerateResult {
    *
    * @param builtFilePath Path to the generated file or `null` if generation fails.
    * @param wasCached Indicates whether the file was retrieved from the cache.
-   * @param checksumsFilePath Path to the checksums file or `null` if generation fails.
+   * @param checksumsFilePath Path to verified checksums, or `null` when unavailable.
    */
   constructor(
     {
@@ -68,120 +68,72 @@ export interface CacheResult {
  * Generates a PDF from a Latex file.
  */
 export class PdfGenerator extends LatexGenerator {
-  /**
-   * Generates a PDF from a Latex file.
-   *
-   * @param {string} filePath Path to the file.
-   * @param {string | null} cacheDirectoryPath Directory to find cached generated files.
-   * @param {string | null} cachedFileName The cached file name.
-   * @returns {PdfGenerateResult} Result of PDF generation.
-   */
+  /** Compile alongside the source, optionally resolving relative inputs from a different directory. */
   override generate(
     filePath: string,
     cacheDirectoryPath: string | null = null,
-    cachedFileName: string | null = null
+    cachedFileName: string | null = null,
+    workingDirectory = path.dirname(filePath)
   ): PdfGenerateResult {
-    // Extract the file name and directory from the given LaTeX file path.
-    const fileName = getFileName(filePath)
     const directory = path.dirname(filePath)
+    const base = path.resolve(directory, getFileName(filePath))
+    const pdf = `${base}.pdf`
+    const metadata = base + checksumsExtension
 
-    // Initialize the path to the PDF file.
-    let pdfFilePath: string | null = path.resolve(directory, `${fileName}.pdf`)
-
-    // Initialize the path to the checksums file.
-    const checksumsFilePath = path.resolve(directory, `${fileName}${checksumsExtension}`)
-
-    // Check if the PDF file exists and generation is not forced.
-    if (fs.existsSync(pdfFilePath) && !this.generateIfExists) {
-      // If the checksums file does not exist, generate and save checksums.
-      if (!fs.existsSync(checksumsFilePath)) {
-        fs.writeFileSync(
-          checksumsFilePath,
-          JSON.stringify(this.checksumsCalculator.calculateFileChecksums(filePath)),
-          { encoding: 'utf8' }
-        )
-      }
-      // Return information indicating that the file was retrieved from the cache.
-      return new PdfGenerateResult({
-        builtFilePath: pdfFilePath,
-        wasCached: true,
-        checksumsFilePath: checksumsFilePath
-      })
+    // Keeping an existing PDF is independent of whether it is a verified cache hit.
+    if (!this.generateIfExists && isFile(pdf)) {
+      return this.existingPdf(filePath, workingDirectory, pdf, metadata)
     }
-
-    // Retrieve cache information if caching is enabled.
-    const cacheResult = cacheDirectoryPath ? this.getCacheInfo(filePath, cacheDirectoryPath, cachedFileName) : null
-
-    // Check if the file and its checksums are fully cached.
-    if (cacheResult && cacheResult.isFullyCached) {
-      // Ensure the directory structure exists.
-      fs.mkdirSync(directory, { recursive: true })
-      // Copy the cached PDF and checksums files to the working directory.
-      fs.copyFileSync(cacheResult.cachedPdfFilePath, pdfFilePath)
-      fs.copyFileSync(cacheResult.cachedChecksumsFilePath, checksumsFilePath)
-      // Return information indicating that the file was retrieved from the cache.
-      return new PdfGenerateResult({
-        builtFilePath: pdfFilePath,
-        wasCached: true,
-        checksumsFilePath: checksumsFilePath
-      })
+    const cache = cacheDirectoryPath
+      ? this.getCacheInfo(filePath, cacheDirectoryPath, cachedFileName, workingDirectory)
+      : null
+    if (cache?.isFullyCached) {
+      return this.restorePdf(cache, pdf, metadata)
     }
+    return this.compile(filePath, workingDirectory, metadata, cache?.checksums)
+  }
 
-    // Generate the PDF file using latexmk.
-    const latexMk = new LatexMkCommand()
-    pdfFilePath = latexMk.run(directory, `${fileName}.tex`, this.clean)
-
-    // If PDF generation is successful, save the checksums.
-    if (pdfFilePath) {
-      fs.writeFileSync(
-        checksumsFilePath,
-        cacheResult?.checksums ?? JSON.stringify(this.checksumsCalculator.calculateFileChecksums(filePath)),
-        { encoding: 'utf8' }
-      )
+  private restorePdf(cache: CacheResult, pdf: string, metadata: string): PdfGenerateResult {
+    if (cache.cachedPdfFilePath !== pdf) {
+      fs.copyFileSync(cache.cachedPdfFilePath, pdf)
+      fs.copyFileSync(cache.cachedChecksumsFilePath, metadata)
     }
+    return new PdfGenerateResult({ builtFilePath: pdf, wasCached: true, checksumsFilePath: metadata })
+  }
 
-    // Return information about the generated PDF file.
+  private existingPdf(file: string, root: string, pdf: string, metadata: string): PdfGenerateResult {
+    const verified = isFile(metadata) && isFile(file) && this.getCacheInfo(file, path.dirname(pdf), null, root).isFullyCached
     return new PdfGenerateResult({
-      builtFilePath: pdfFilePath,
-      checksumsFilePath: pdfFilePath == null ? null : checksumsFilePath
+      builtFilePath: pdf,
+      wasCached: verified,
+      checksumsFilePath: verified ? metadata : null
     })
   }
 
-  /**
-   * Retrieves information from the cache if available.
-   *
-   * @param {string} texFilePath Path to the main LaTeX file.
-   * @param {string} cacheDirectoryPath Directory to find cached generated files.
-   * @param {string | null} cachedFileName The cached file name.
-   * @returns {CacheResult | null} Cache information or null if not fully cached.
-   */
+  private compile(file: string, root: string, metadata: string, checksums?: string): PdfGenerateResult {
+    const directory = path.dirname(file)
+    const input = path.resolve(directory) === path.resolve(root) ? path.basename(file) : path.resolve(file)
+    const result = new LatexMkCommand().run(root, input, this.clean, directory)
+    if (!result || !isFile(result)) {
+      return new PdfGenerateResult()
+    }
+    fs.writeFileSync(metadata, checksums ?? JSON.stringify(this.checksumsCalculator.calculateFileChecksums(file, root)))
+    return new PdfGenerateResult({ builtFilePath: result, checksumsFilePath: metadata })
+  }
+
+  /** Compare the requested source and dependencies with a previous build. */
   getCacheInfo(
     texFilePath: string,
     cacheDirectoryPath: string,
-    cachedFileName: string | null = null
+    cachedFileName: string | null = null,
+    workingDirectory = path.dirname(texFilePath)
   ): CacheResult {
-    // Extract the file name from the given LaTeX file path.
     const fileName = cachedFileName ?? getFileName(texFilePath)
-
-    // Calculate the checksums for the current LaTeX file, including graphics directories.
-    const checksums = JSON.stringify(this.checksumsCalculator.calculateFileChecksums(texFilePath))
-
-    // Generate paths to the cached PDF and checksums files.
+    const checksums = JSON.stringify(this.checksumsCalculator.calculateFileChecksums(texFilePath, workingDirectory))
     const cachedPdfFilePath = path.resolve(cacheDirectoryPath, `${fileName}.pdf`)
-    const cachedChecksumsFilePath = path.resolve(cacheDirectoryPath, `${fileName}${checksumsExtension}`)
-
-    // Check if both the cached PDF and checksums files exist, and if the checksums match the expected values.
-    const isFullyCached
-      = fs.existsSync(cachedPdfFilePath)
-        && fs.existsSync(cachedChecksumsFilePath)
-        && checksums === fs.readFileSync(cachedChecksumsFilePath, { encoding: 'utf8' })
-
-    // Return the cache information, including the cached file paths and checksums.
-    return {
-      isFullyCached,
-      checksums,
-      cachedPdfFilePath,
-      cachedChecksumsFilePath
-    }
+    const cachedChecksumsFilePath = path.resolve(cacheDirectoryPath, fileName + checksumsExtension)
+    const isFullyCached = isFile(cachedPdfFilePath) && isFile(cachedChecksumsFilePath)
+      && checksums === fs.readFileSync(cachedChecksumsFilePath, 'utf8')
+    return { isFullyCached, checksums, cachedPdfFilePath, cachedChecksumsFilePath }
   }
 }

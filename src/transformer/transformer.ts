@@ -1,11 +1,13 @@
 import * as path from 'path'
 import * as fs from 'fs'
+import { fileURLToPath } from 'url'
 import { parse, type HTMLElement } from 'node-html-parser'
-import { KatexRenderer, type MathRenderer } from './renderer/index.js'
+import { KatexRenderer } from './renderer/katex.js'
+import type { MathRenderer } from './renderer/renderer.js'
 import { TransformResult } from './result.js'
 import { type LatexImageExtractor, LatexImageExtractorInDirectory } from './imageExtractor.js'
-import { getFileName } from '../utils/utils.js'
-import { PandocCommand, PdfToCairoCommand } from '../commands/index.js'
+import { getFileName, isFile } from '../utils/utils.js'
+import { PandocCommand } from '../commands/index.js'
 import { SvgGenerator } from '../generators/index.js'
 
 /**
@@ -111,52 +113,46 @@ export class PandocTransformer {
     root: HTMLElement,
     texFilePath: string
   ): ImageSrcResolverResult[] {
-    // Contains the result.
     const result: ImageSrcResolverResult[] = []
-
-    // Select all image elements in the HTML tree.
-    const images = root.querySelectorAll('img')
-
-    // Process each image element.
-    for (const image of images) {
-      // Get the source attribute of the image.
+    if (!this.imageSrcResolver) {
+      return result
+    }
+    for (const image of root.querySelectorAll('img, embed')) {
       const src = image.getAttribute('src')
-
-      // Skip if the source attribute is missing.
-      if (!src) {
+      const embed = image.localName === 'embed'
+      if (!src || (embed && !/\.(tex|pdf)$/i.test(src))) {
         continue
       }
-
-      const resolveResult = this.imageSrcResolver?.call(this, this, texFilePath, src)
-      if (resolveResult) {
-        // Update the image source and alt attribute.
-        image.setAttribute('src', resolveResult.resolvedSrc)
-        image.setAttribute('alt', getFileName(src))
-        result.push(resolveResult)
+      const resolved = this.imageSrcResolver(this, texFilePath, src)
+      if (!resolved) {
+        continue
       }
+      if (embed) {
+        image.tagName = 'img'
+        image.removeAttribute('type')
+      }
+      image.setAttribute('src', resolved.resolvedSrc)
+      const alt = image.getAttribute('alt')
+      if (!alt || alt === 'image') {
+        image.setAttribute('alt', getFileName(src))
+      }
+      result.push(resolved)
     }
     return result
   }
 
-  /**
-   * Render all math elements.
-   *
-   * @param {HTMLElement} root The root elements.
-   *
-   * @returns {string[]} The CSS parts.
-   */
+  /** Render equations in order so macro definitions can carry over. */
   async renderMath(root: HTMLElement): Promise<string[]> {
-    const css: string[] = []
-    const mathElements = root.querySelectorAll('eq')
-    for (const mathElement of mathElements) {
-      // Replace the math element with the rendered KaTeX HTML.
-      const renderObject = await this.mathRenderer.renderMathElement(mathElement)
-      mathElement.replaceWith(renderObject.html)
-      if (!css.includes(renderObject.css)) {
-        css.push(renderObject.css)
+    const css = new Set<string>()
+    const equations = root.querySelectorAll('eq')
+    for (const [index, element] of equations.entries()) {
+      const rendered = await this.mathRenderer.renderMathElement(element, index === equations.length - 1)
+      element.replaceWith(rendered.html)
+      if (rendered.css) {
+        css.add(rendered.css)
       }
     }
-    return css
+    return [...css]
   }
 
   /**
@@ -179,113 +175,93 @@ export class PandocTransformer {
       imagePathToSrc?: ((imagePath: string) => string) | null
     } = {}
   ): ImageSrcResolver {
-    return (pandocTransformer: PandocTransformer, texFilePath: string, src: string): ImageSrcResolverResult | null => {
-      const svgGenerator = pandocTransformer.imageExtractors[0]?.svgGenerator ?? new SvgGenerator()
-      if (src.startsWith('file://')) {
-        const filePath = path.resolve(src.substring('file://'.length))
-        const result = PandocTransformer.transformToImageIfNeeded(
-          filePath,
-          svgGenerator,
-          assetsRootDirectoryPath,
-          getImageCacheDirectoryPath,
-          imagePathToSrc
-        )
-        if (result) {
-          return result
-        }
-      }
-
-      // Possible image file extensions.
-      const extensions = ['', '.svg', '.tex', '.pdf', '.png', '.jpeg', '.jpg', '.gif']
-
-      // Directories to search for the image.
+    const fallbackGenerator = new SvgGenerator()
+    return (transformer, texFilePath, src) => {
       const directories = [
-        '',
-        path.dirname(texFilePath),
-        ...subdirectories
+        assetsRootDirectoryPath,
+        path.dirname(path.resolve(texFilePath)),
+        ...subdirectories.map(dir => path.resolve(assetsRootDirectoryPath, dir))
       ]
-
-      for (const imageExtractor of pandocTransformer.imageExtractors) {
-        if (imageExtractor instanceof LatexImageExtractorInDirectory) {
-          directories.push(imageExtractor.directoryPath)
+      for (const extractor of transformer.imageExtractors) {
+        if (extractor instanceof LatexImageExtractorInDirectory) {
+          directories.push(path.resolve(extractor.directoryPath))
         }
       }
-
-      // Try resolving the image from various directories and extensions.
-      for (const directory of directories) {
-        // Try different file extensions.
-        for (const extension of extensions) {
-          // Get the destination path of the image in the assets directory.
-          const filePath = path.resolve(assetsRootDirectoryPath, directory, src + extension)
-
-          // Check if the file exists.
-          if (fs.existsSync(filePath)) {
-            const result = PandocTransformer.transformToImageIfNeeded(
-              filePath,
-              svgGenerator,
-              assetsRootDirectoryPath,
-              getImageCacheDirectoryPath,
-              imagePathToSrc
-            )
-            if (result) {
-              return result
-            }
-          }
-        }
+      const file = findImage(src, directories)
+      if (!file) {
+        return null
       }
+      const generator = transformer.imageExtractors[0]?.svgGenerator ?? fallbackGenerator
+      const image = convertImage(file, generator, getImageCacheDirectoryPath)
+      if (!image) {
+        return null
+      }
+      const relative = path.relative(path.dirname(assetsRootDirectoryPath), image).split(path.sep).join('/')
+      return {
+        resolvedSrc: imagePathToSrc?.(image) ?? '/' + relative,
+        resolvedToFilePath: image
+      }
+    }
+  }
+}
+
+function findImage(src: string, directories: string[]): string | null {
+  if (src.startsWith('file://')) {
+    try {
+      const file = fileURLToPath(src)
+      return isFile(file) ? file : null
+    }
+    catch {
       return null
     }
   }
-
-  /**
-   * Transforms the given file to an image, if needed.
-   *
-   * @param {string} filePath The file path.
-   * @param {SvgGenerator} svgGenerator The SVG generator.
-   * @param {string} assetsRootDirectoryPath  The assets root directory path.
-   * @param {((imagePath: string) => string) | null} getImageCacheDirectoryPath Allows to return the image cache directory from a given image path.
-   * @param {((imagePath: string) => string) | null} imagePathToSrc Converts an image path to a `src` attribute.
-   */
-  private static transformToImageIfNeeded(
-    filePath: string,
-    svgGenerator: SvgGenerator,
-    assetsRootDirectoryPath: string,
-    getImageCacheDirectoryPath: ((imagePath: string) => string) | null = null,
-    imagePathToSrc: ((imagePath: string) => string) | null = null
-  ): ImageSrcResolverResult | null {
-    // Resolve the image source.
-    let imagePath = filePath
-    const extension = path.extname(imagePath)
-    if (extension === '.tex') {
-      // Generate an SVG from the PDF.
-      const { builtFilePath } = svgGenerator.generate(
-        imagePath,
-        getImageCacheDirectoryPath?.call(this, imagePath)
-      )
-
-      // If the PDF couldn't be converted to SVG, return null.
-      if (!builtFilePath) {
-        return null
-      }
-
-      // Update the image path to the generated SVG.
-      imagePath = builtFilePath
+  if (/^(?:https?:|data:|\/\/)/i.test(src)) {
+    return null
+  }
+  for (const dir of new Set(directories)) {
+    const base = path.resolve(dir, src)
+    if (isFile(base)) {
+      return base
     }
-    else if (extension === '.pdf') {
-      const pdfToCairo = new PdfToCairoCommand()
-      const result = pdfToCairo.run(path.dirname(imagePath), path.basename(imagePath))
-      if (!result) {
-        return null
-      }
-      imagePath = result
+    // A generated sibling must not hide an updated TeX or PDF source.
+    const svg = base + '.svg'
+    if (isFile(svg) && !SvgGenerator.generatedSource(svg)) {
+      return svg
     }
-
-    // Return the relative path from the assets destination directory.
-    return {
-      resolvedSrc: imagePathToSrc?.call(this, imagePath) ?? '/' + path.relative(path.dirname(assetsRootDirectoryPath), imagePath).replace(/\\/g, '/'),
-      resolvedToFilePath: imagePath
+    for (const ext of ['.tex', '.pdf', '.png', '.jpeg', '.jpg', '.gif', '.svg']) {
+      if (isFile(base + ext)) {
+        return base + ext
+      }
     }
   }
+  return null
+}
+
+function convertImage(
+  file: string,
+  generator: SvgGenerator,
+  getCacheDirectory: ((image: string) => string) | null
+): string | null {
+  const extension = path.extname(file).toLowerCase()
+  if (extension !== '.tex' && extension !== '.pdf') {
+    return file
+  }
+  const base = path.join(path.dirname(file), getFileName(file))
+  const svg = base + '.svg'
+  const source = SvgGenerator.generatedSource(svg)
+  if (isFile(svg) && !source) {
+    // An explicit conversion must not replace an author's standalone SVG.
+    return null
+  }
+  // Pandoc can expand an extensionless reference to the intermediate PDF on the next run.
+  if (extension === '.pdf') {
+    const tex = base + '.tex'
+    if (source !== 'tex' || !isFile(tex)) {
+      return generator.generateFromPdf(file).builtFilePath
+    }
+    file = tex
+  }
+  return generator.generate(file, getCacheDirectory?.(file)).builtFilePath
 }
 
 /**

@@ -1,5 +1,8 @@
 import * as path from 'path'
 import * as fs from 'fs'
+import { createHash } from 'crypto'
+import { pathToFileURL } from 'url'
+import { escapeRegExp, getFileName, isFile } from '../utils/utils.js'
 import { consola, type ConsolaInstance } from 'consola'
 import { SvgGenerator } from '../generators/index.js'
 
@@ -55,65 +58,81 @@ export abstract class LatexImageExtractor {
     latexContent: string,
     texFilePath: string
   ): string {
-    // Clone the original LaTeX content.
-    let result = latexContent
-
-    // Regular expression to match the block type content in LaTeX.
-    const regex = new RegExp(`\\\\begin{${this.imageType}}([\\s\\S]*?)\\\\end{${this.imageType}}`, 'sg')
-
-    // Initial match.
-    let match = regex.exec(result)
-
-    // Counter for naming extracted images.
-    let i = 0
-
-    // Process all matches for the current block type.
-    while (match) {
-      // Destination path for the extracted image LaTeX file.
-      const name = this.getExtractedImageFilename(i)
-      const extractedImageTexFilePath = path.resolve(
-        this.getExtractedImageDirectoryPath(texFilePath, name),
-        name
-      )
-
-      // Create directories if they don't exist.
-      fs.mkdirSync(path.dirname(extractedImageTexFilePath), { recursive: true })
-
-      // Write the template content with the matched block content to the extracted image LaTeX file.
-      fs.writeFileSync(
-        extractedImageTexFilePath,
-        this.renderContent(extractedImageTexFilePath, match[0])
-      )
-
-      // Generate SVG from the extracted image LaTeX file.
-      const generateResult = this.svgGenerator.generate(
-        extractedImageTexFilePath,
-        this.getExtractedImageCacheDirectoryPath(texFilePath, extractedImageTexFilePath)
-      )
-
-      // If SVG is generated successfully, replace the LaTeX block with an HTML-friendly image reference.
-      if (generateResult.builtFilePath) {
-        const cachedDebugInfo = generateResult.wasCached ? ' (was cached)' : ''
-        this.logger?.success('extractImages', `${this.imageType}[${(i + 1)}] -> ${generateResult.builtFilePath} from ${texFilePath}${cachedDebugInfo}.`)
-        // const generatedFile = path.relative(options.assetsRootDirectoryPath, builtFilePath).replace(/\\/g, '/')
-        result = result.replace(match[0], `\\includegraphics{file://${generateResult.builtFilePath.replaceAll('\\', '/')}}`)
-        fs.rmSync(extractedImageTexFilePath)
+    const type = escapeRegExp(this.imageType)
+    const pattern = new RegExp(`\\\\begin{${type}}.*?\\\\end{${type}}`, 'gs')
+    let index = 0
+    let extracted = 0
+    const result = latexContent.replace(pattern, (block) => {
+      const file = this.extractImage(texFilePath, this.getExtractedImageFilename(index++), block)
+      if (!file) {
+        return block
       }
-
-      // Move to the next match.
-      match = regex.exec(latexContent)
-
-      // Increment the counter.
-      i++
+      extracted++
+      const url = pathToFileURL(file).href.replaceAll('%', '\\%')
+      return `\\includegraphics{${url}}`
+    })
+    if (extracted) {
+      this.logger?.success('extractImages', `Extracted ${extracted} images of type ${this.imageType} from ${texFilePath}.`)
     }
-
-    // Log the number of extracted images for the current block type.
-    if (i > 0) {
-      this.logger?.success('extractImages', `Extracted ${i} images of type ${this.imageType} from ${texFilePath}.`)
-    }
-
-    // Return the modified LaTeX content.
     return result
+  }
+
+  private extractImage(source: string, name: string, block: string): string | null {
+    if (path.basename(name) !== name || !name.endsWith('.tex')) {
+      throw new Error(`Expected a .tex filename, received ${name}`)
+    }
+    const root = path.resolve(this.getExtractedImageDirectoryPath(source, name))
+    const destination = this.outputDirectory(root, source)
+    const stem = getFileName(name)
+    const svg = path.join(destination, stem + '.svg')
+    if (!this.svgGenerator.generateIfExists && isFile(svg)) {
+      return svg
+    }
+
+    // Give the template a stable path and keep its relative inputs rooted in the original directory.
+    const content = this.renderContent(path.join(root, name), block)
+    const cache = this.getExtractedImageCacheDirectoryPath(source, path.join(destination, name))
+    const staging = fs.mkdtempSync(path.join(root, 'latex-tmp-'))
+    try {
+      const tex = path.join(staging, name)
+      fs.writeFileSync(tex, content, { flag: 'wx' })
+      const result = this.svgGenerator.generate(tex, cache, null, root)
+      if (!result.builtFilePath || !isFile(result.builtFilePath)) {
+        return null
+      }
+      // Publish only completed outputs. Keep the PDF and its metadata for previous-build caches.
+      for (const suffix of ['.pdf', '.checksums', '.svg.checksums']) {
+        const file = path.join(staging, stem + suffix)
+        if (isFile(file)) {
+          fs.renameSync(file, path.join(destination, stem + suffix))
+        }
+      }
+      if (path.dirname(result.builtFilePath) === staging) {
+        fs.renameSync(result.builtFilePath, svg)
+      }
+      else {
+        fs.copyFileSync(result.builtFilePath, svg)
+      }
+      return svg
+    }
+    finally {
+      fs.rmSync(staging, { recursive: true, force: true })
+    }
+  }
+
+  /** A shared assets root can contain images from many different source documents. */
+  private outputDirectory(root: string, source: string): string {
+    const relative = path.relative(root, path.resolve(source)).split(path.sep).join('/')
+    const id = createHash('sha256').update(relative).digest('hex').slice(0, 20)
+    const directory = path.join(root, `latex-${id}`)
+    const marker = path.join(directory, '.that-latex-lib')
+    if (fs.mkdirSync(directory, { recursive: true })) {
+      fs.writeFileSync(marker, id, { flag: 'wx' })
+    }
+    else if (!isFile(marker) || fs.readFileSync(marker, 'utf8') !== id) {
+      throw new Error(`Refusing to overwrite an unrelated directory: ${directory}`)
+    }
+    return directory
   }
 
   /**
@@ -123,8 +142,7 @@ export abstract class LatexImageExtractor {
    * @param {string} extractedFileName The extracted file name.
    * @returns {string} The extracted image directory path.
    */
-  getExtractedImageDirectoryPath(extractedFrom: string, extractedFileName: string): string {
-    extractedFileName.toString()
+  getExtractedImageDirectoryPath(extractedFrom: string, _extractedFileName: string): string {
     return path.dirname(extractedFrom)
   }
 
@@ -151,11 +169,9 @@ export abstract class LatexImageExtractor {
    * @returns {string} The extracted image cache directory path.
    */
   getExtractedImageCacheDirectoryPath(
-    extractedFrom: string,
-    extractedImageTexFilePath: string
+    _extractedFrom: string,
+    _extractedImageTexFilePath: string
   ): string | null {
-    extractedFrom.toString()
-    extractedImageTexFilePath.toString()
     return null
   }
 }

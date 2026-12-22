@@ -95,7 +95,6 @@ sw.*
 tests/_files/*.pdf
 tests/_files/*.svg
 tests/_files/graphics/extracted/
-/build/
 
 # NPM specific
 .github

@@ -5,11 +5,27 @@
   "main": "build/index.js",
   "types": "build/index.d.ts",
   "type": "module",
+  "exports": {
+    ".": "./build/index.js",
+    "./checksums": "./build/checksums/index.js",
+    "./commands": "./build/commands/index.js",
+    "./generators": "./build/generators/index.js",
+    "./pdf": "./build/generators/pdf.js",
+    "./svg": "./build/generators/svg.js",
+    "./transformer": "./build/transformer/index.js",
+    "./pandoc": "./build/transformer/transformer.js",
+    "./images": "./build/transformer/imageExtractor.js",
+    "./katex": "./build/transformer/renderer/katex.js",
+    "./mathjax": "./build/transformer/renderer/mathjax.js",
+    "./*": "./*"
+  },
+  "files": ["build", "src"],
   "scripts": {
     "build": "tsc",
     "lint": "eslint .",
     "test": "vitest run",
-    "prepublishOnly": "npm run build"
+    "test:package": "node tests/package.mjs",
+    "prepack": "npm run build"
   },
   "repository": {
     "type": "git",
