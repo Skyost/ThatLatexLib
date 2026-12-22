@@ -1,6 +1,6 @@
 {
   "name": "that-latex-lib",
-  "version": "2.2.2",
+  "version": "3.0.0",
   "description": "Compile LaTeX files to PDF using the local TeX installation, convert them to HTML using Pandoc, extract & convert images, and more !",
   "main": "build/index.js",
   "types": "build/index.d.ts",
@@ -19,7 +19,10 @@
     "./mathjax": "./build/transformer/renderer/mathjax.js",
     "./*": "./*"
   },
-  "files": ["build", "src"],
+  "files": [
+    "build",
+    "src"
+  ],
   "scripts": {
     "build": "tsc",
     "lint": "eslint .",
