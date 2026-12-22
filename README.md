@@ -115,6 +115,22 @@ Run `npm ci`, `npm test`, `npm run lint` and `npm run test:package`. The last
 command builds the package through `prepack`, imports the archived entry points
 and checks a TypeScript consumer. It requires `tar`.
 
+### Publishing a release
+
+From a clean, up-to-date `main` branch, sign in with `npm login` and set
+`GITHUB_TOKEN` to a token with contents write access to this repository.
+Use the same explicit version for the preview and the release.
+
+```sh
+npm run release:preview -- X.Y.Z
+npm run release -- X.Y.Z
+```
+
+`release-it` runs lint and tests, updates both npm manifests, and checks the
+packed library. Confirm the prompts to publish on npm, push the release
+commit and annotated `vX.Y.Z` tag together, and create the GitHub release.
+The preview shows the planned commands without running the build or publishing.
+
 ## License
 
 Licensed under the MIT license. See [here](https://github.com/Skyost/ThatLatexLib/blob/main/LICENSE).

@@ -1,0 +1,22 @@
+{
+  "git": {
+    "requireBranch": "main",
+    "requireCommits": true,
+    "commitMessage": "Release ${version}.",
+    "tagName": "v${version}",
+    "tagAnnotation": "That LaTeX lib ${version}",
+    "pushArgs": ["--atomic", "--follow-tags"]
+  },
+  "hooks": {
+    "before:bump": ["npm run lint", "npm test"],
+    "after:bump": "npm run test:package"
+  },
+  "npm": {
+    "publish": true,
+    "publishArgs": ["--access=public"]
+  },
+  "github": {
+    "release": true,
+    "releaseName": "v${version}"
+  }
+}
